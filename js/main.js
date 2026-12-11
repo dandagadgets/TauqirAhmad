@@ -1,234 +1,103 @@
-if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-  document.documentElement.classList.add('reduce-motion');
-}
+/* Page behaviour below the film: reveals, nav state, counters, booking. */
 
-// Subtle 3D hover tilt on card tiles (fine-pointer devices only, respects reduced motion)
-(function initTilt() {
-  const canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
-  if (!canHover || document.documentElement.classList.contains('reduce-motion')) return;
+(() => {
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  const MAX_TILT = 7; // degrees
-  const els = document.querySelectorAll(
-    '.qual, .test, .step, .clinic-card, .review-card, .doctor-card, .gauge-card, .social__card, .hstat, .chip, .badge'
+  /* ── reveal on scroll ── */
+  const revealEls = [...document.querySelectorAll("[data-reveal]")];
+  const io = new IntersectionObserver(
+    (entries) => entries.forEach((e) => e.isIntersecting && e.target.classList.add("in")),
+    { threshold: 0.15 }
   );
+  revealEls.forEach((el) => io.observe(el));
+  // IO can skip elements on instant jumps (anchor links) — catch anything on screen
+  const revealNow = () => {
+    for (const el of revealEls) {
+      if (el.classList.contains("in")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.top < innerHeight * 0.94 && r.bottom > 0) el.classList.add("in");
+    }
+  };
 
-  els.forEach((el) => {
-    let frame = null;
+  /* ── nav: solid + section links once the film is over ── */
+  const nav = document.getElementById("brandnav");
+  const track = document.getElementById("track");
+  const filmEnd = () => (track ? track.offsetHeight : innerHeight) - innerHeight;
+  const onScroll = () => {
+    nav.classList.toggle("on", scrollY > filmEnd() * 0.97);
+    revealNow();
+  };
+  addEventListener("scroll", onScroll, { passive: true });
+  addEventListener("resize", onScroll);
+  onScroll();
 
-    el.addEventListener('mouseenter', () => {
-      el.style.transition = 'none';
-    });
+  /* ── count-up numbers ── */
+  const fmt = (v, dec) =>
+    dec ? v.toFixed(dec) : Math.round(v).toLocaleString("en-US");
+  const counters = document.querySelectorAll("[data-count]");
+  const cio = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      cio.unobserve(e.target);
+      const el = e.target, end = +el.dataset.count, dec = +(el.dataset.decimals || 0);
+      if (reduced) { el.textContent = fmt(end, dec); continue; }
+      const t0 = performance.now(), dur = 1600;
+      const step = (now) => {
+        const k = Math.min((now - t0) / dur, 1);
+        el.textContent = fmt(end * (1 - (1 - k) ** 3), dec);
+        if (k < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }
+  }, { threshold: 0.6 });
+  counters.forEach((c) => cio.observe(c));
 
-    el.addEventListener('mousemove', (e) => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        const rect = el.getBoundingClientRect();
-        const px = (e.clientX - rect.left) / rect.width - 0.5;
-        const py = (e.clientY - rect.top) / rect.height - 0.5;
-        const rotateX = (-py * MAX_TILT).toFixed(2);
-        const rotateY = (px * MAX_TILT).toFixed(2);
-        el.style.transform = `perspective(700px) rotateX(${rotateX}deg) rotateY(${rotateY}deg) translateY(-4px)`;
-        frame = null;
-      });
-    });
-
-    el.addEventListener('mouseleave', () => {
-      if (frame) {
-        cancelAnimationFrame(frame);
-        frame = null;
+  /* ── booking: hand the request to WhatsApp or SMS, prefilled ──
+     The old form only showed a thank-you and sent nothing; this one puts
+     the patient's details into a message to the clinic number. */
+  const CLINIC_INTL = "923155019135";
+  const form = document.getElementById("bookForm");
+  const err = document.getElementById("formError");
+  const done = document.getElementById("formDone");
+  if (form) {
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const via = (e.submitter && e.submitter.value) || "whatsapp";
+      const f = form.elements;
+      const required = [f.name, f.phone, f.day];
+      let ok = true;
+      for (const el of required) {
+        const bad = !el.value.trim();
+        el.setAttribute("aria-invalid", bad ? "true" : "false");
+        if (bad && ok) { el.focus(); ok = false; }
       }
-      el.style.transition = '';
-      el.style.transform = '';
+      err.hidden = ok;
+      if (!ok) return;
+
+      const lines = [
+        "Assalam-o-Alaikum. I would like to request an appointment with Dr. Tauqir Ahmad at Ayub Teaching Hospital.",
+        "",
+        `Name: ${f.name.value.trim()}`,
+        `Phone: ${f.phone.value.trim()}`,
+        `Preferred day: ${f.day.value}`,
+      ];
+      if (f.reason.value.trim()) lines.push(`Reason for visit: ${f.reason.value.trim()}`);
+      const text = encodeURIComponent(lines.join("\n"));
+      const url = via === "sms"
+        ? `sms:+${CLINIC_INTL}?&body=${text}`
+        : `https://wa.me/${CLINIC_INTL}?text=${text}`;
+      if (via === "sms") window.location.href = url;
+      else window.open(url, "_blank", "noopener");
+      done.hidden = false;
     });
-  });
-})();
-
-// Scroll-linked parallax depth: background dots and decorative blobs
-// drift at different speeds than the page content, so scrolling itself
-// reads as moving through layers rather than a flat 2D page.
-(function initParallax() {
-  if (document.documentElement.classList.contains('reduce-motion')) return;
-
-  const blobs = document.querySelectorAll('.blob');
-  let ticking = false;
-
-  function update() {
-    const y = window.scrollY;
-    document.body.style.setProperty('--dots-parallax', (y * 0.12).toFixed(1) + 'px');
-    blobs.forEach((el, i) => {
-      const speed = 0.06 + (i % 3) * 0.025;
-      el.style.transform = `translateY(${(y * speed).toFixed(1)}px)`;
-    });
-    ticking = false;
-  }
-
-  window.addEventListener(
-    'scroll',
-    () => {
-      if (!ticking) {
-        requestAnimationFrame(update);
-        ticking = true;
+    form.addEventListener("input", (e) => {
+      if (e.target.getAttribute("aria-invalid") === "true" && e.target.value.trim()) {
+        e.target.setAttribute("aria-invalid", "false");
       }
-    },
-    { passive: true }
-  );
+    });
+  }
 
-  update();
+  /* ── footer year ── */
+  const y = document.getElementById("year");
+  if (y) y.textContent = new Date().getFullYear();
 })();
-
-// Theme (White / Black)
-(function initTheme() {
-  const STORAGE_KEY = 'theme';
-  const root = document.documentElement;
-  const buttons = document.querySelectorAll('.theme-toggle__opt');
-
-  function getStored() {
-    try {
-      return localStorage.getItem(STORAGE_KEY);
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function apply(theme) {
-    if (theme === 'dark') {
-      root.setAttribute('data-theme', 'dark');
-    } else {
-      root.setAttribute('data-theme', 'light');
-    }
-    buttons.forEach((btn) => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.themeChoice === theme));
-    });
-  }
-
-  function setTheme(theme) {
-    apply(theme);
-    try {
-      localStorage.setItem(STORAGE_KEY, theme);
-    } catch (e) {
-      /* storage unavailable, theme still applies for this view */
-    }
-  }
-
-  const stored = getStored();
-  const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-  apply(stored || (prefersDark ? 'dark' : 'light'));
-
-  buttons.forEach((btn) => {
-    btn.addEventListener('click', () => setTheme(btn.dataset.themeChoice));
-  });
-})();
-
-// Mobile nav toggle
-const navToggle = document.getElementById('navToggle');
-const navLinks = document.getElementById('navLinks');
-
-if (navToggle && navLinks) {
-  navToggle.addEventListener('click', () => {
-    const isOpen = navLinks.classList.toggle('is-open');
-    navToggle.setAttribute('aria-expanded', String(isOpen));
-  });
-
-  navLinks.querySelectorAll('a').forEach((link) => {
-    link.addEventListener('click', () => {
-      navLinks.classList.remove('is-open');
-      navToggle.setAttribute('aria-expanded', 'false');
-    });
-  });
-}
-
-// Animated count-up for stat numbers
-function animateCount(el) {
-  const target = parseFloat(el.dataset.count);
-  if (Number.isNaN(target)) return;
-  const decimals = el.dataset.decimals ? parseInt(el.dataset.decimals, 10) : 0;
-  const suffix = el.dataset.suffix || '';
-  const prefix = el.dataset.prefix || '';
-  const duration = 1200;
-
-  if (document.documentElement.classList.contains('reduce-motion')) {
-    const value = target.toLocaleString('en-US', {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    });
-    el.textContent = prefix + value + suffix;
-    return;
-  }
-
-  let startTime = null;
-  function step(ts) {
-    if (!startTime) startTime = ts;
-    const progress = Math.min((ts - startTime) / duration, 1);
-    const eased = 1 - Math.pow(1 - progress, 3);
-    const value = (target * eased).toLocaleString('en-US', {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    });
-    el.textContent = prefix + value + suffix;
-    if (progress < 1) requestAnimationFrame(step);
-  }
-  requestAnimationFrame(step);
-}
-
-// Scroll reveal (also triggers count-up for any [data-count] inside)
-const revealEls = document.querySelectorAll('[data-reveal]');
-
-if ('IntersectionObserver' in window && revealEls.length) {
-  const observer = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add('is-visible');
-          entry.target.querySelectorAll('[data-count]').forEach(animateCount);
-          observer.unobserve(entry.target);
-        }
-      });
-    },
-    { threshold: 0.15, rootMargin: '0px 0px -60px 0px' }
-  );
-  revealEls.forEach((el) => observer.observe(el));
-} else {
-  revealEls.forEach((el) => {
-    el.classList.add('is-visible');
-    el.querySelectorAll('[data-count]').forEach(animateCount);
-  });
-}
-
-// Floating "Book Appointment" pill — shown once past the hero, hidden again over the booking form
-const floatCta = document.getElementById('floatCta');
-const heroEl = document.getElementById('hero');
-const bookEl = document.getElementById('book');
-
-if (floatCta && heroEl && bookEl && 'IntersectionObserver' in window) {
-  const floatCtaLink = floatCta.querySelector('a');
-  let heroVisible = true;
-  let bookVisible = false;
-  const ctaObserver = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry) => {
-        if (entry.target === heroEl) heroVisible = entry.isIntersecting;
-        if (entry.target === bookEl) bookVisible = entry.isIntersecting;
-      });
-      const shown = !heroVisible && !bookVisible;
-      floatCta.classList.toggle('is-shown', shown);
-      floatCta.setAttribute('aria-hidden', String(!shown));
-      if (floatCtaLink) floatCtaLink.tabIndex = shown ? 0 : -1;
-    },
-    { threshold: 0.1 }
-  );
-  ctaObserver.observe(heroEl);
-  ctaObserver.observe(bookEl);
-}
-
-// Appointment request form (client-side confirmation, no backend)
-const bookForm = document.getElementById('bookForm');
-const bookConfirm = document.getElementById('bookConfirm');
-
-if (bookForm && bookConfirm) {
-  bookForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    bookForm.hidden = true;
-    bookConfirm.hidden = false;
-    bookConfirm.focus?.();
-  });
-}
